@@ -101,7 +101,27 @@ API keys and private headers stay encrypted locally (`safeStorage` / AES-256-GCM
 
 ## Quick Start
 
-### Option A — Prebuilt Standalone TUI Binary (Recommended)
+### One-Command Install (Recommended for This Fork)
+
+Close Antigravity completely first. Requires **Git** and **Node.js 22.12+** (installs the English **Provider & Model Manager** UI, **Quick Add Provider** wizard, and the **Custom Providers** companion plugin in one step):
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/er-sunny-me/antigravity-custom-providers/main/install.ps1 | iex
+```
+
+```bash
+# macOS / Linux (bash)
+curl -fsSL https://raw.githubusercontent.com/er-sunny-me/antigravity-custom-providers/main/install.sh | bash
+```
+
+> **Private repo note:** While this repo is private, `irm` / `curl` without auth will fail with 404. Use:
+> ```powershell
+> gh repo clone er-sunny-me/antigravity-custom-providers; cd antigravity-custom-providers; .\install.ps1
+> ```
+> (or switch the repository visibility to Public on GitHub to enable unauthenticated one-line installs).
+
+### Option A — Prebuilt Standalone TUI Binary (Upstream Releases)
 
 Download the archive for your OS/arch from the **[latest GitHub Release](https://github.com/LandmineHQ/antigravity-custom-providers/releases/latest)** — no Node.js, Bun, or source checkout needed:
 

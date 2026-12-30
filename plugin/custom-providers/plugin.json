@@ -1,0 +1,7 @@
+{
+  "name": "custom-providers",
+  "displayName": "Custom Providers",
+  "description": "Manage external API providers and local models (OpenAI, Anthropic, Gemini, OpenRouter, Ollama, vLLM, LM Studio) in Antigravity via the local loopback proxy.",
+  "version": "2.0.7",
+  "logo": "assets/logo.svg"
+}
