@@ -112,7 +112,15 @@ export function createProviderManagement(
             ...(typeof model.supportsThinking === 'boolean' ? { supportsThinking: model.supportsThinking } : {}) };
         });
         return { success: true, models, ...(Number.isInteger(result.status) ? { status: result.status } : {}) };
-      } catch { throw new Error('Model discovery failed. Check the protocol, endpoint, and credentials before retrying.'); }
+      } catch (failure) {
+        const secrets = [apiKey, ...Object.values(headers)].filter(Boolean);
+        let detail = failure instanceof Error ? failure.message : '';
+        for (const secret of secrets) detail = detail.split(secret).join('[redacted]');
+        detail = detail.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 200);
+        throw new Error(detail && detail !== 'Error'
+          ? `Model discovery failed: ${detail}`
+          : 'Model discovery failed. Check the protocol, endpoint, and credentials before retrying.');
+      }
     },
   });
   return service;

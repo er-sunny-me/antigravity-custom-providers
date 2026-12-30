@@ -34,6 +34,10 @@ type Draft = Edit & {
   rebase?: Rebase;
 };
 type Preview = { kind: 'migration' | 'import'; token: string; value: any; config?: ProviderConfig; ids: Record<string, string> };
+type QuickAdd = {
+  open: boolean; name: string; baseURL: string; apiChoice: 'auto' | ProviderApi; apiKey: string; apiKeyEnv: string;
+  result?: { api: ProviderApi; models: DiscoveredEntry[]; selected: Set<string>; search: string };
+};
 /** Catalog metadata carried from the model-list endpoint; a field is absent when the endpoint omits it. */
 type DiscoveredEntry = {
   id: string; name?: string; contextWindow?: number; maxOutputTokens?: number;
@@ -77,7 +81,7 @@ function rebaseProviderEdit(base: Edit | null, latest: Edit | null, incoming: Ed
       const entries = new Map<string, unknown>();
       for (const item of items) {
         if (!record(item) || typeof item.recordId !== 'string' || entries.has(item.recordId.toLowerCase()))
-          throw new Error('模型记录缺少唯一 UUID，无法安全合并。');
+          throw new Error('Model record is missing a unique UUID and cannot be safely merged.');
         entries.set(item.recordId.toLowerCase(), item);
       }
       return entries;
@@ -105,7 +109,7 @@ function rebaseProviderEdit(base: Edit | null, latest: Edit | null, incoming: Ed
     if (previous !== absent && record(previous) && record(live) && record(draft)) {
       const result: Record<string, unknown> = {};
       for (const key of new Set([...Object.keys(previous), ...Object.keys(live), ...Object.keys(draft)])) {
-        if (['__proto__', 'prototype', 'constructor'].includes(key)) throw new Error('配置字段不安全，无法合并。');
+        if (['__proto__', 'prototype', 'constructor'].includes(key)) throw new Error('Unsafe configuration field; cannot merge.');
         const value = merge(property(previous, key), property(live, key), property(draft, key), path ? `${path}.${key}` : key, [...keys, key]);
         if (value !== absent) result[key] = value;
       }
@@ -121,25 +125,85 @@ function rebaseProviderEdit(base: Edit | null, latest: Edit | null, incoming: Ed
 }
 
 const STYLE = `
-.agy-provider-manager{font:inherit;color:var(--vscode-foreground,CanvasText);background:var(--vscode-editor-background,Canvas);color-scheme:light dark;padding:0;box-sizing:border-box;line-height:1.45}
-.agy-provider-manager *{box-sizing:border-box}.agy-provider-manager h2{margin:0 0 12px;font-size:1.3em}.agy-provider-manager h3{font-size:1.08em;margin:12px 0}.agy-provider-manager h4{margin:8px 0}.agy-provider-manager p{margin:6px 0 12px}
-.agy-provider-manager .pm-toolbar,.agy-provider-manager .pm-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}.agy-provider-manager button,.agy-provider-manager input,.agy-provider-manager select,.agy-provider-manager textarea{font:inherit;color:inherit;border:1px solid var(--vscode-input-border,var(--vscode-panel-border,GrayText));border-radius:4px;padding:6px 8px;background:var(--vscode-input-background,Field)}
-.agy-provider-manager button{cursor:pointer;background:var(--vscode-button-secondaryBackground,ButtonFace);color:var(--vscode-button-secondaryForeground,ButtonText)}.agy-provider-manager button:disabled{opacity:.6;cursor:wait}.agy-provider-manager button.pm-primary{background:var(--vscode-button-background,Highlight);color:var(--vscode-button-foreground,HighlightText)}.agy-provider-manager button[aria-current=true]{outline:2px solid var(--vscode-focusBorder,Highlight)}
-.agy-provider-manager .pm-layout{display:grid;grid-template-columns:minmax(160px,220px) minmax(0,1fr);gap:18px}.agy-provider-manager nav{display:flex;flex-direction:column;gap:6px}.agy-provider-manager nav button{text-align:left;overflow-wrap:anywhere}.agy-provider-manager .pm-card,.agy-provider-manager .pm-model,.agy-provider-manager .pm-preview{border:1px solid var(--vscode-panel-border,GrayText);border-radius:6px;padding:12px;margin:8px 0 14px}.agy-provider-manager .pm-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}.agy-provider-manager label.pm-field{display:flex;flex-direction:column;gap:4px;min-width:0}.agy-provider-manager label.pm-check{display:inline-flex;align-items:center;gap:6px;margin:5px 14px 5px 0}.agy-provider-manager input[type=checkbox]{width:auto;margin:0}.agy-provider-manager textarea{resize:vertical;min-height:84px;width:100%}.agy-provider-manager input,.agy-provider-manager select{min-width:0;max-width:100%}
-.agy-provider-manager .pm-provider-list{display:flex;flex-direction:column;margin:0;padding:0}
-.agy-provider-manager .pm-provider-item{border-bottom:1px solid var(--vscode-panel-border,GrayText)}
-.agy-provider-manager .pm-provider-item[data-expanded=true]{background:var(--vscode-editorWidget-background,transparent)}
-.agy-provider-manager .pm-provider-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0}
+.agy-provider-manager{font:inherit;color:var(--vscode-foreground,CanvasText);background:var(--vscode-editor-background,transparent);color-scheme:light dark;padding:16px 0 6px;box-sizing:border-box;line-height:1.5;margin-top:20px;border-top:1px solid color-mix(in srgb,currentColor 12%,transparent)}
+.agy-provider-manager *{box-sizing:border-box}
+.agy-provider-manager h2{margin:0;font-size:1.25em;font-weight:650;letter-spacing:-0.01em}
+.agy-provider-manager h3{font-size:1.05em;font-weight:600;margin:0 0 6px}
+.agy-provider-manager h4{margin:0 0 6px;font-size:.98em;font-weight:600}
+.agy-provider-manager p{margin:4px 0 10px}
+.agy-provider-manager .pm-header-bar{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.agy-provider-manager .pm-subtitle{margin:3px 0 0;font-size:.9em;color:var(--vscode-descriptionForeground,#9ca3af)}
+.agy-provider-manager .pm-toolbar,.agy-provider-manager .pm-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
+.agy-provider-manager button,.agy-provider-manager input,.agy-provider-manager select,.agy-provider-manager textarea{font:inherit;color:inherit;border:1px solid color-mix(in srgb,currentColor 16%,transparent);border-radius:8px;padding:7px 12px;background:color-mix(in srgb,currentColor 5%,transparent);transition:border-color .15s,background .15s,opacity .15s}
+.agy-provider-manager input:focus,.agy-provider-manager select:focus,.agy-provider-manager textarea:focus,.agy-provider-manager button:focus-visible{outline:2px solid var(--vscode-focusBorder,#3b82f6);outline-offset:1px}
+.agy-provider-manager button{cursor:pointer;font-weight:500;font-size:.92em;background:color-mix(in srgb,currentColor 8%,transparent);color:inherit}
+.agy-provider-manager button:hover:not(:disabled){background:color-mix(in srgb,currentColor 14%,transparent);border-color:color-mix(in srgb,currentColor 28%,transparent)}
+.agy-provider-manager button:disabled{opacity:.55;cursor:not-allowed}
+.agy-provider-manager button.pm-primary{background:var(--vscode-button-background,#2563eb);border-color:transparent;color:var(--vscode-button-foreground,#fff);font-weight:600}
+.agy-provider-manager button.pm-primary:hover:not(:disabled){filter:brightness(1.08)}
+.agy-provider-manager button[aria-current=true]{outline:2px solid var(--vscode-focusBorder,#3b82f6)}
+.agy-provider-manager .pm-layout{display:grid;grid-template-columns:minmax(160px,220px) minmax(0,1fr);gap:18px}
+.agy-provider-manager nav{display:flex;flex-direction:column;gap:6px}.agy-provider-manager nav button{text-align:left;overflow-wrap:anywhere}
+.agy-provider-manager .pm-card,.agy-provider-manager .pm-model,.agy-provider-manager .pm-preview{border:1px solid color-mix(in srgb,currentColor 14%,transparent);border-radius:12px;padding:16px;margin:10px 0 14px;background:color-mix(in srgb,currentColor 3%,transparent)}
+.agy-provider-manager .pm-quick-card{border-color:color-mix(in srgb,#3b82f6 45%,transparent);background:color-mix(in srgb,#3b82f6 6%,transparent)}
+.agy-provider-manager .pm-legacy-card{border:1px solid color-mix(in srgb,#f59e0b 40%,transparent);border-radius:12px;padding:16px;margin:10px 0 14px;background:color-mix(in srgb,#f59e0b 7%,transparent)}
+.agy-provider-manager .pm-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin-top:10px}
+.agy-provider-manager label.pm-field{display:flex;flex-direction:column;gap:5px;min-width:0;font-size:.9em}
+.agy-provider-manager label.pm-field > span{font-weight:500;color:var(--vscode-descriptionForeground,#9ca3af)}
+.agy-provider-manager label.pm-check{display:inline-flex;align-items:center;gap:7px;margin:5px 14px 5px 0;font-size:.92em;cursor:pointer}
+.agy-provider-manager input[type=checkbox]{width:15px;height:15px;margin:0;accent-color:var(--vscode-button-background,#2563eb)}
+.agy-provider-manager textarea{resize:vertical;min-height:88px;width:100%;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.88em}
+.agy-provider-manager input,.agy-provider-manager select{min-width:0;max-width:100%}
+.agy-provider-manager .pm-provider-list{display:flex;flex-direction:column;gap:10px;margin:12px 0;padding:0}
+.agy-provider-manager .pm-provider-item{border:1px solid color-mix(in srgb,currentColor 13%,transparent);border-radius:12px;padding:0 14px;background:color-mix(in srgb,currentColor 2.5%,transparent)}
+.agy-provider-manager .pm-provider-item[data-expanded=true]{border-color:color-mix(in srgb,#3b82f6 40%,transparent);background:color-mix(in srgb,currentColor 4%,transparent)}
+.agy-provider-manager .pm-provider-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0}
 .agy-provider-manager .pm-provider-name{margin:0;font-size:1.02em;font-weight:600;overflow-wrap:anywhere}
-.agy-provider-manager .pm-provider-meta{margin:2px 0 0;font-size:.9em;color:var(--vscode-descriptionForeground,GrayText);overflow-wrap:anywhere}
+.agy-provider-manager .pm-provider-meta{margin:3px 0 0;font-size:.86em;color:var(--vscode-descriptionForeground,#9ca3af);overflow-wrap:anywhere}
 .agy-provider-manager .pm-provider-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
-.agy-provider-manager .pm-provider-body{padding:2px 0 18px}
-.agy-provider-manager .pm-add-row{padding:12px 0}
+.agy-provider-manager .pm-provider-body{padding:2px 0 14px;border-top:1px solid color-mix(in srgb,currentColor 10%,transparent)}
+.agy-provider-manager .pm-add-row{padding:6px 0 12px}
 .agy-provider-manager .pm-effort-row{display:grid;grid-template-columns:minmax(105px,150px) minmax(0,1fr) auto;gap:8px;align-items:end;margin:6px 0}
-.agy-provider-manager .pm-chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 10px}
-.agy-provider-manager .pm-chips button{padding:4px 8px;font-size:.9em}
-.agy-provider-manager .pm-muted{color:var(--vscode-descriptionForeground,GrayText);font-size:.92em}.agy-provider-manager .pm-notice{border-left:3px solid var(--vscode-focusBorder,Highlight);padding:9px 12px;margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere}.agy-provider-manager .pm-error{border-color:var(--vscode-errorForeground,Mark);color:var(--vscode-errorForeground,CanvasText)}.agy-provider-manager .pm-warning{border-color:var(--vscode-editorWarning-foreground,Mark)}.agy-provider-manager details{margin:10px 0}.agy-provider-manager summary{cursor:pointer;font-weight:600}.agy-provider-manager .pm-effort{display:grid;grid-template-columns:130px minmax(100px,1fr);gap:8px;align-items:center}.agy-provider-manager .pm-rule{display:grid;grid-template-columns:minmax(120px,1fr) minmax(180px,2fr) auto;gap:8px;align-items:center;margin:8px 0}.agy-provider-manager .pm-header{display:grid;grid-template-columns:minmax(100px,1fr) minmax(100px,2fr) auto;gap:8px;margin:8px 0}.agy-provider-manager pre{white-space:pre-wrap;overflow-wrap:anywhere}.agy-provider-manager [hidden]{display:none!important}@media(max-width:650px){.agy-provider-manager .pm-layout{grid-template-columns:1fr}.agy-provider-manager nav{flex-direction:row;flex-wrap:wrap}.agy-provider-manager .pm-rule{grid-template-columns:1fr}.agy-provider-manager .pm-header{grid-template-columns:1fr}}
+.agy-provider-manager .pm-chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 10px;align-items:center}
+.agy-provider-manager .pm-chips button{padding:4px 9px;font-size:.85em;border-radius:999px}
+.agy-provider-manager .pm-badge{display:inline-flex;align-items:center;gap:4px;font-size:.82em;font-weight:500;padding:2px 9px;border-radius:999px;background:color-mix(in srgb,#3b82f6 16%,transparent);color:#93c5fd;margin-left:6px}
+.agy-provider-manager .pm-muted{color:var(--vscode-descriptionForeground,#9ca3af);font-size:.88em}
+.agy-provider-manager .pm-notice{border-left:3px solid var(--vscode-focusBorder,#3b82f6);border-radius:0 8px 8px 0;background:color-mix(in srgb,#3b82f6 8%,transparent);padding:10px 14px;margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.92em}
+.agy-provider-manager .pm-error{border-color:var(--vscode-errorForeground,#ef4444);background:color-mix(in srgb,#ef4444 10%,transparent);color:var(--vscode-errorForeground,#fca5a5)}
+.agy-provider-manager .pm-warning{border-color:var(--vscode-editorWarning-foreground,#f59e0b);background:color-mix(in srgb,#f59e0b 9%,transparent)}
+.agy-provider-manager details{margin:10px 0;border:1px solid color-mix(in srgb,currentColor 10%,transparent);border-radius:10px;padding:8px 12px;background:color-mix(in srgb,currentColor 2%,transparent)}
+.agy-provider-manager summary{cursor:pointer;font-weight:600;font-size:.92em}
+.agy-provider-manager .pm-effort{display:grid;grid-template-columns:130px minmax(100px,1fr);gap:8px;align-items:center}
+.agy-provider-manager .pm-rule{display:grid;grid-template-columns:minmax(120px,1fr) minmax(180px,2fr) auto;gap:8px;align-items:center;margin:8px 0}
+.agy-provider-manager .pm-header{display:grid;grid-template-columns:minmax(100px,1fr) minmax(100px,2fr) auto;gap:8px;margin:8px 0}
+.agy-provider-manager pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.84em;padding:8px;border-radius:6px;background:color-mix(in srgb,currentColor 5%,transparent);margin:8px 0 0}
+.agy-provider-manager [hidden]{display:none!important}
+@media(max-width:650px){.agy-provider-manager .pm-layout{grid-template-columns:1fr}.agy-provider-manager nav{flex-direction:row;flex-wrap:wrap}.agy-provider-manager .pm-rule{grid-template-columns:1fr}.agy-provider-manager .pm-header{grid-template-columns:1fr}}
 `;
+
+/** Best-effort protocol hint from an API link. The saved provider always stores an explicit protocol. */
+export function detectProviderApi(baseURL: string): ProviderApi {
+  let url: URL;
+  try { url = new URL(baseURL); } catch { return 'openai-completions'; }
+  const host = url.hostname.toLowerCase();
+  const path = url.pathname.toLowerCase().replace(/\/+$/, '');
+  if (host === 'generativelanguage.googleapis.com' || (host.endsWith('.googleapis.com') && path.includes('/v1beta')) ||
+      path.includes('/v1beta') || path.includes('/v1beta1'))
+    return 'google-generative-ai';
+  if (host === 'api.anthropic.com' || /(?:^|\/)messages$/.test(path)) return 'anthropic-messages';
+  if (/(?:^|\/)responses$/.test(path)) return 'openai-responses';
+  return 'openai-completions';
+}
+
+/** Turn a display name into a unique, schema-valid Provider ID. */
+export function providerIdForName(name: string, existing: Record<string, unknown>): string {
+  const slug = name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[^a-z0-9]+/, '').replace(/[^a-z0-9]+$/, '').slice(0, 48);
+  const base = slug || 'custom-provider';
+  let candidate = base, index = 2;
+  while (own(existing, candidate)) candidate = `${base}-${index++}`;
+  return candidate;
+}
 
 /** Mount into an explicit host element; invoke may use local IPC or an authenticated remote transport. */
 export function mountProviderManager(
@@ -149,12 +213,13 @@ export function mountProviderManager(
 ): ProviderManagerController {
   const document = root.ownerDocument;
   const container = document.createElement('section'); container.className = 'agy-provider-manager';
-  container.setAttribute('aria-label', 'Provider 管理'); root.append(container);
+  container.setAttribute('aria-label', 'Provider Manager'); root.append(container);
   let state: ProviderManagerState | undefined, active: string | null = null, pending: string | null | undefined;
   let disposed = false, busy = false, request = 0, error = '', info = '', deletePending: string | null = null;
   let preview: Preview | undefined, importYaml = '', importMode: 'merge' | 'replace' = 'merge', importScope = '';
   let exportYaml: string | undefined, discovered: DiscoveredEntry[] = [], discoveryOwner = '';
   let discoverySelected = new Set<string>(), discoverySearch = '';
+  let quickAdd: QuickAdd = { open: false, name: '', baseURL: '', apiChoice: 'auto', apiKey: '', apiKeyEnv: '' };
   const drafts = new Map<string, Draft>();
   const openDetails = new Set<string>();
   let routingSection: HTMLElement | undefined;
@@ -206,10 +271,11 @@ export function mountProviderManager(
     if (info) host.append(element('p', info, 'pm-muted'));
   }
   function cleanMessage(value: unknown): string {
-    let message = value instanceof Error ? value.message : typeof value === 'string' ? value : '操作失败，请重试。';
+    let message = value instanceof Error ? value.message : typeof value === 'string' ? value : 'Operation failed. Please try again.';
     for (const draft of drafts.values()) for (const secret of [draft.apiKey, ...draft.headers.map((header) => header.value)]) {
-      if (secret) message = message.split(secret).join('[已隐藏]');
+      if (secret) message = message.split(secret).join('[redacted]');
     }
+    if (quickAdd.apiKey) message = message.split(quickAdd.apiKey).join('[redacted]');
     return message;
   }
   async function call(action: string, payload?: any): Promise<any> {
@@ -217,14 +283,14 @@ export function mountProviderManager(
     if (result?.success === false) {
       const conflicts: ProviderMergeConflict[] = Array.isArray(result.conflicts) ? result.conflicts.filter((item: any) =>
         typeof item?.path === 'string' && ['edit/edit', 'delete/edit'].includes(item.kind)) : [];
-      const paths = conflicts.map((item) => item.path).join('、');
-      throw Object.assign(new Error(`${cleanMessage(result.error)}${paths ? `\n冲突：${paths}。草稿已保留。` : ''}`), { conflicts });
+      const paths = conflicts.map((item) => item.path).join(', ');
+      throw Object.assign(new Error(`${cleanMessage(result.error)}${paths ? `\nConflicts: ${paths}. Draft preserved.` : ''}`), { conflicts });
     }
     return result;
   }
   function mark(draft: Draft): void {
     draft.dirty = true;
-    const badge = container.querySelector<HTMLElement>('[data-draft-status]'); if (badge) badge.textContent = '有未保存修改';
+    const badge = container.querySelector<HTMLElement>('[data-draft-status]'); if (badge) badge.textContent = 'Unsaved changes';
   }
   function draftFor(recordId: string): Draft | undefined {
     const existing = drafts.get(recordId); if (existing) return existing;
@@ -265,10 +331,10 @@ export function mountProviderManager(
   async function prepareRebase(draft: Draft, base: Edit | null, incoming: Edit | null): Promise<void> {
     const next = await call('get');
     if (disposed) return;
-    if (next?.mode !== 'providers' || !next.config?.providers) throw new Error('无法读取最新 Provider 配置；草稿已保留，请重试。');
+    if (next?.mode !== 'providers' || !next.config?.providers) throw new Error('Unable to read the latest provider configuration; draft preserved, please retry.');
     const entries = Object.entries(next.config.providers as Record<string, ProviderRecord>)
       .filter(([, provider]) => sameId(provider.recordId, draft.provider.recordId));
-    if (entries.length > 1) throw new Error('服务器存在重复 Provider UUID，无法安全合并。');
+    if (entries.length > 1) throw new Error('Server has duplicate provider UUIDs and cannot be safely merged.');
     const latest = entries.length ? { providerId: entries[0][0], provider: copy(entries[0][1]) } : null;
     const result = rebaseProviderEdit(base, latest, incoming, {});
     draft.rebase = { base: copy(base), latest, incoming: copy(incoming), choices: {}, fields: result.fields };
@@ -276,14 +342,14 @@ export function mountProviderManager(
   }
   async function mutate(action: string, payload: any, draft?: Draft): Promise<boolean> {
     if (busy || disposed) return false;
-    busy = true; ++request; error = ''; info = '正在保存…';
+    busy = true; ++request; error = ''; info = 'Saving…';
     container.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement | HTMLTextAreaElement>('input,button,select,textarea')
       .forEach((control) => { control.disabled = true; });
     try {
       const result = await call(action, payload);
       const next = result?.config && result?.mode ? result : await call('get');
       if (disposed) return false;
-      adopt(next); info = '已保存';
+      adopt(next); info = 'Saved';
       try { options.onChanged?.(); } catch { /* A host callback cannot undo a committed edit. */ }
       return true;
     } catch (failure) {
@@ -316,7 +382,7 @@ export function mountProviderManager(
       const result = await call(action, payload);
       const next = result?.config && result?.mode ? result : await call('get');
       if (disposed) return false;
-      adopt(next, false); info = '已保存';
+      adopt(next, false); info = 'Saved';
       if (source instanceof HTMLSelectElement) source.dataset.committed = source.value;
       if (settings?.structural) refreshRoutingCard();
       updateFeedback();
@@ -336,7 +402,7 @@ export function mountProviderManager(
   }
   function uuid(): string {
     const crypto = document.defaultView?.crypto || globalThis.crypto;
-    if (!crypto?.randomUUID) throw new Error('当前环境缺少安全 UUID 支持，无法创建记录。');
+    if (!crypto?.randomUUID) throw new Error('This environment lacks secure UUID support; cannot create a record.');
     return crypto.randomUUID();
   }
   function newModel(id = '', name?: string): ProviderModel {
@@ -354,10 +420,10 @@ export function mountProviderManager(
   /** Why a discovered model would be pre-filled, shown next to its checkbox. */
   function discoverySummary(entry: DiscoveredEntry): string {
     return [
-      entry.contextWindow === undefined ? '' : `${tokenCount(entry.contextWindow)} 上下文`,
-      entry.maxOutputTokens === undefined ? '' : `${tokenCount(entry.maxOutputTokens)} 输出`,
-      entry.supportsVision ? '图像' : '',
-      entry.supportsThinking ? '推理' : '',
+      entry.contextWindow === undefined ? '' : `${tokenCount(entry.contextWindow)} context`,
+      entry.maxOutputTokens === undefined ? '' : `${tokenCount(entry.maxOutputTokens)} output`,
+      entry.supportsVision ? 'vision' : '',
+      entry.supportsThinking ? 'reasoning' : '',
     ].filter(Boolean).join(' · ');
   }
   /** Copy catalog metadata into fields the record does not declare; an explicit user value always wins. */
@@ -393,52 +459,52 @@ export function mountProviderManager(
   function validate(draft: Draft): string[] {
     const problems = Object.values(draft.jsonErrors);
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(draft.providerId) || ['__proto__', 'constructor', 'prototype'].includes(draft.providerId))
-      problems.push('Provider ID 只能使用字母、数字、点、下划线和连字符。');
+      problems.push('Provider ID may only contain letters, numbers, dots, underscores, and hyphens.');
     const other = state?.config?.providers[draft.providerId];
-    if (other && other.recordId !== draft.provider.recordId) problems.push('该 Provider ID 已被另一记录使用。');
+    if (other && other.recordId !== draft.provider.recordId) problems.push('This Provider ID is already used by another record.');
     try { const url = new URL(draft.provider.baseURL);
       if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password
         || [...url.searchParams.keys()].some((key) => /key|token|secret|signature/i.test(key))) throw new Error();
-    } catch { problems.push('请输入有效且不含密钥的 HTTP(S) Base URL。'); }
-    if (draft.provider.apiKeyEnv && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(draft.provider.apiKeyEnv)) problems.push('环境变量名称无效。');
+    } catch { problems.push('Enter a valid HTTP(S) Base URL without embedded secrets.'); }
+    if (draft.provider.apiKeyEnv && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(draft.provider.apiKeyEnv)) problems.push('Invalid environment variable name.');
     function numbers(value: Record<string, unknown>, label: string): void {
       for (const field of ['contextWindow', 'maxTokens', 'timeout']) if (value[field] !== undefined
         && (!Number.isSafeInteger(value[field]) || Number(value[field]) < 1))
-        problems.push(`${label}的 ${field} 必须为正整数。`);
+        problems.push(`${label} ${field} must be a positive integer.`);
       if (value.maxRetries !== undefined && (!Number.isSafeInteger(value.maxRetries)
-        || Number(value.maxRetries) < 0 || Number(value.maxRetries) > 5)) problems.push(`${label}的 maxRetries 必须为 0..5 的整数。`);
+        || Number(value.maxRetries) < 0 || Number(value.maxRetries) > 5)) problems.push(`${label} maxRetries must be an integer from 0 to 5.`);
     }
     numbers(draft.provider, 'Provider');
     draft.provider.models.forEach((model, index) => {
-      const name = `模型 ${index + 1}`;
-      if (!model.id || model.id !== model.id.trim() || /[\u0000-\u001f\u007f]/.test(model.id)) problems.push(`${name}需要有效的上游 Model ID。`);
+      const name = `Model ${index + 1}`;
+      if (!model.id || model.id !== model.id.trim() || /[\u0000-\u001f\u007f]/.test(model.id)) problems.push(`${name} requires a valid upstream Model ID.`);
       numbers(model, name);
       const efforts = model.reasoningEfforts;
       if (efforts) for (const [effort, wire] of Object.entries(efforts)) {
         if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(effort))
-          problems.push(`${name}的档位名「${effort}」无效：只能使用小写字母、数字、- 或 _。`);
-        if (wire !== null && typeof wire !== 'string') problems.push(`${name}的 ${effort} 需要字符串 wire 值（留空表示不发送）。`);
+          problems.push(`${name} effort key "${effort}" is invalid: use lowercase letters, numbers, - or _.`);
+        if (wire !== null && typeof wire !== 'string') problems.push(`${name} effort "${effort}" requires a string wire value (leave blank to omit).`);
       }
-      if (model.defaultReasoningEffort && (!efforts || !own(efforts, model.defaultReasoningEffort))) problems.push(`${name}的默认 effort 已不可用，请选择有效档位。`);
+      if (model.defaultReasoningEffort && (!efforts || !own(efforts, model.defaultReasoningEffort))) problems.push(`${name} default effort is unavailable; select a valid effort.`);
     });
     for (const header of draft.headers) if ((header.name || header.value) &&
       (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(header.name) || ['__proto__', 'constructor', 'prototype'].includes(header.name)))
-      problems.push('请求头名称无效。');
+      problems.push('Invalid header name.');
     for (const [name, value] of Object.entries(draft.headerPatch)) {
-      if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) || ['__proto__', 'constructor', 'prototype'].includes(name)) problems.push('请求头名称无效。');
-      if (/[\r\n]/.test(value)) problems.push('请求头值不能包含换行。');
+      if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) || ['__proto__', 'constructor', 'prototype'].includes(name)) problems.push('Invalid header name.');
+      if (/[\r\n]/.test(value)) problems.push('Header value cannot contain newlines.');
     }
     function inspect(value: unknown): void {
       if (!value || typeof value !== 'object') return;
       for (const [key, item] of Object.entries(value)) {
-        if (secretField.test(key) || /fallback/i.test(key)) problems.push('配置中包含秘密字段或已移除的备用链，请改用独立凭据表单。');
+        if (secretField.test(key) || /fallback/i.test(key)) problems.push('Configuration contains a secret field or removed fallback chain; use the separate credential form instead.');
         inspect(item);
       }
     }
     inspect(draft.provider); return [...new Set(problems)];
   }
   async function save(draft: Draft): Promise<boolean> {
-    if (draft.rebase) { error = '请先明确选择冲突字段，或暂不处理。'; render(); return false; }
+    if (draft.rebase) { error = 'Resolve the conflicting fields or defer them first.'; render(); return false; }
     const problems = validate(draft);
     if (problems.length) { error = problems.join('\n'); render(); return false; }
     const credentials: { apiKey?: string | null; headers?: Record<string, string> | null } = {};
@@ -455,19 +521,19 @@ export function mountProviderManager(
     if (value === '') delete object[key]; else object[key] = value; mark(draft);
   }
   function advanced(parent: HTMLElement, draft: Draft, object: Record<string, unknown>, prefix: string): void {
-    const details = element('details'), summary = element('summary', '高级：超时、同模型重试与额外请求参数'); details.append(summary);
+    const details = element('details'), summary = element('summary', 'Advanced: timeout, same-model retries, and extra request body'); details.append(summary);
     details.dataset.section = `${String(object.recordId)}-advanced`;
     const grid = element('div', undefined, 'pm-grid'); details.append(grid);
-    for (const [key, label] of [['timeout', '超时（毫秒）'], ['maxRetries', '同模型重试次数（0..5）']] as const) {
+    for (const [key, label] of [['timeout', 'Timeout (ms)'], ['maxRetries', 'Same-model retries (0..5)']] as const) {
       if (key !== 'maxRetries' && object[key] !== undefined && typeof object[key] !== 'number') {
-        details.append(element('p', `${label}已有扩展配置，未修改时会完整保留。`, 'pm-muted')); continue;
+        details.append(element('p', `${label} has an extension configuration and will be preserved unless modified.`, 'pm-muted')); continue;
       }
       const control = input(grid, label, `${prefix}-${key}`, object[key], (value) => {
         if (value === '') delete object[key]; else object[key] = Number(value); mark(draft);
       }, 'number'); control.min = key === 'maxRetries' ? '0' : '1'; control.step = '1';
       if (key === 'maxRetries') control.max = '5';
     }
-    const wrapper = element('label', undefined, 'pm-field'); wrapper.append(element('span', '额外请求参数 extraBody（JSON 对象）'));
+    const wrapper = element('label', undefined, 'pm-field'); wrapper.append(element('span', 'Extra request parameters extraBody (JSON object)'));
     const area = element('textarea'); area.dataset.field = `${prefix}-extraBody`; area.name = `${prefix}-extraBody`;
     const jsonKey = `${String(object.recordId)}-extraBody`;
     area.value = draft.jsonDrafts[jsonKey] ?? (object.extraBody === undefined ? '' : JSON.stringify(object.extraBody, null, 2));
@@ -475,28 +541,28 @@ export function mountProviderManager(
       mark(draft); draft.jsonDrafts[jsonKey] = area.value; delete draft.jsonErrors[jsonKey];
       if (!area.value.trim()) { delete object.extraBody; return; }
       try { const parsed = JSON.parse(area.value); if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') throw new Error(); object.extraBody = parsed; }
-      catch { draft.jsonErrors[jsonKey] = 'extraBody 必须为有效 JSON 对象。'; }
+      catch { draft.jsonErrors[jsonKey] = 'extraBody must be a valid JSON object.'; }
     }); wrapper.append(area); details.append(wrapper); parent.append(details);
   }
   function modelForm(parent: HTMLElement, draft: Draft, model: ProviderModel, index: number): void {
     const section = element('section', undefined, 'pm-model'), prefix = `model-${index}`;
     section.dataset.modelRecordId = model.recordId;
-    const heading = element('div', undefined, 'pm-actions'); heading.append(element('h4', `模型 ${index + 1}`),
-      button('删除此模型', `remove-model-${index}`, () => {
+    const heading = element('div', undefined, 'pm-actions'); heading.append(element('h4', `Model ${index + 1}`),
+      button('Delete Model', `remove-model-${index}`, () => {
         delete draft.jsonErrors[`${model.recordId}-extraBody`]; delete draft.jsonDrafts[`${model.recordId}-extraBody`];
         draft.provider.models.splice(index, 1); mark(draft); render();
       }));
     section.append(heading); const grid = element('div', undefined, 'pm-grid'); section.append(grid);
-    input(grid, '上游 Model ID（允许重复）', `${prefix}-id`, model.id, (value) => { model.id = value; mark(draft); });
-    input(grid, '模型显示名称', `${prefix}-name`, model.name, (value) => optionalText(draft, model, 'name', value));
-    for (const [key, label] of [['contextWindow', '上下文窗口'], ['maxTokens', '最大输出 Tokens']] as const) {
+    input(grid, 'Upstream Model ID (duplicates allowed)', `${prefix}-id`, model.id, (value) => { model.id = value; mark(draft); });
+    input(grid, 'Model Display Name', `${prefix}-name`, model.name, (value) => optionalText(draft, model, 'name', value));
+    for (const [key, label] of [['contextWindow', 'Context Window'], ['maxTokens', 'Max Output Tokens']] as const) {
       const control = input(grid, label, `${prefix}-${key}`, model[key], (value) => {
         if (value === '') delete model[key]; else model[key] = Number(value); mark(draft);
       }, 'number'); control.min = '1'; control.step = '1';
     }
-    check(section, '启用模型', `${prefix}-enabled`, model.enabled !== false, (value) => { model.enabled = value; mark(draft); });
-    const capabilities = element('div'); capabilities.append(element('p', '输入能力与角色（新增模型默认不加入角色列表）', 'pm-muted'));
-    for (const item of ['text', 'image'] as const) check(capabilities, item === 'text' ? '文本输入' : '图片输入', `${prefix}-input-${item}`,
+    check(section, 'Enable model', `${prefix}-enabled`, model.enabled !== false, (value) => { model.enabled = value; mark(draft); });
+    const capabilities = element('div'); capabilities.append(element('p', 'Input capabilities & roles (new models are not added to role lists by default)', 'pm-muted'));
+    for (const item of ['text', 'image'] as const) check(capabilities, item === 'text' ? 'Text input' : 'Image input', `${prefix}-input-${item}`,
       (model.input || ['text']).includes(item), (value) => {
         const entries = new Set<'text' | 'image'>(model.input || ['text']); if (value) entries.add(item); else entries.delete(item);
         model.input = [...entries]; mark(draft);
@@ -509,8 +575,8 @@ export function mountProviderManager(
     // Reasoning mapping is free-form, like DSH: any number of selector keys, each with its own
     // upstream value. Presets only prefill the common names; nothing is fixed.
     const efforts = element('div', undefined, 'pm-card'); efforts.dataset.section = `${model.recordId}-efforts`;
-    efforts.append(element('h4', '思考档位映射'),
-      element('p', '键是选择器里的档位名，值是发给上游的 reasoning effort；值留空表示不发送该参数。', 'pm-muted'));
+    efforts.append(element('h4', 'Reasoning Effort Mapping'),
+      element('p', 'Keys are selector effort names; values are the upstream reasoning effort sent (leave blank to omit the parameter).', 'pm-muted'));
     const mapping: Record<string, string | null> = model.reasoningEfforts
       ? { ...model.reasoningEfforts } : {};
     const effortError = `${model.recordId}-efforts`;
@@ -530,34 +596,34 @@ export function mountProviderManager(
     };
     Object.entries(mapping).forEach(([key, wire], rowIndex) => {
       const row = element('div', undefined, 'pm-effort-row');
-      const keyField = input(row, '档位名', `${prefix}-effort-key-${rowIndex}`, key, () => {});
+      const keyField = input(row, 'Effort key', `${prefix}-effort-key-${rowIndex}`, key, () => {});
       keyField.addEventListener('change', () => {
         if (renameKey(key, keyField.value.trim())) { delete draft.jsonErrors[effortError]; applyMapping(); render(); }
-        else { draft.jsonErrors[effortError] = `档位名「${keyField.value.trim() || '空'}」无效或重复：只能使用小写字母、数字、- 或 _。`; render(); }
+        else { draft.jsonErrors[effortError] = `Effort key "${keyField.value.trim() || 'empty'}" is invalid or duplicate: use lowercase letters, numbers, - or _.`; render(); }
       });
-      const wireField = input(row, '上游值', `${prefix}-effort-wire-${rowIndex}`, wire ?? '', (value) => {
+      const wireField = input(row, 'Upstream value', `${prefix}-effort-wire-${rowIndex}`, wire ?? '', (value) => {
         mapping[key] = value.trim() === '' ? null : value; applyMapping();
       });
-      wireField.placeholder = '留空＝不发送该参数';
-      row.append(button('删除', `${prefix}-remove-effort-${rowIndex}`, () => { delete mapping[key]; applyMapping(); render(); }));
+      wireField.placeholder = 'Blank = omit parameter';
+      row.append(button('Delete', `${prefix}-remove-effort-${rowIndex}`, () => { delete mapping[key]; applyMapping(); render(); }));
       efforts.append(row);
     });
     if (draft.jsonErrors[effortError]) notice(efforts, draft.jsonErrors[effortError], true);
     const addRow = element('div', undefined, 'pm-effort-row');
-    const newKey = input(addRow, '新档位名', `${prefix}-new-effort-key`, '', () => {});
-    newKey.placeholder = '例如 fast、deep、custom';
-    const newWire = input(addRow, '上游值', `${prefix}-new-effort-wire`, '', () => {});
-    newWire.placeholder = '留空＝不发送该参数';
-    addRow.append(button('添加映射', `add-effort-${index}`, () => {
+    const newKey = input(addRow, 'New effort key', `${prefix}-new-effort-key`, '', () => {});
+    newKey.placeholder = 'e.g. fast, deep, custom';
+    const newWire = input(addRow, 'Upstream value', `${prefix}-new-effort-wire`, '', () => {});
+    newWire.placeholder = 'Blank = omit parameter';
+    addRow.append(button('Add mapping', `add-effort-${index}`, () => {
       const key = newKey.value.trim(), wire = newWire.value.trim();
       if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(key) || own(mapping, key)) {
-        draft.jsonErrors[effortError] = `档位名「${key || '空'}」无效或重复：只能使用小写字母、数字、- 或 _。`; render(); return;
+        draft.jsonErrors[effortError] = `Effort key "${key || 'empty'}" is invalid or duplicate: use lowercase letters, numbers, - or _.`; render(); return;
       }
       delete draft.jsonErrors[effortError]; mapping[key] = wire === '' ? null : wire; applyMapping(); render();
     }));
     efforts.append(addRow);
     const presets = element('div', undefined, 'pm-chips');
-    presets.append(element('span', '预设：', 'pm-muted'));
+    presets.append(element('span', 'Presets:', 'pm-muted'));
     for (const preset of EFFORTS) {
       if (own(mapping, preset)) continue;
       presets.append(button(preset, `preset-effort-${preset}-${index}`, () => {
@@ -565,45 +631,45 @@ export function mountProviderManager(
       }));
     }
     efforts.append(presets);
-    select(efforts, '新会话默认 effort', `${prefix}-default-effort`, model.defaultReasoningEffort || '',
-      [{ value: '', label: '无默认值 / 无思考档位' },
+    select(efforts, 'Default effort for new sessions', `${prefix}-default-effort`, model.defaultReasoningEffort || '',
+      [{ value: '', label: 'No default / no reasoning effort' },
         ...Object.keys(mapping).map((key) => ({ value: key, label: key }))], (value) => {
           if (value) model.defaultReasoningEffort = value; else delete model.defaultReasoningEffort; mark(draft);
         }); section.append(efforts); advanced(section, draft, model, prefix); parent.append(section);
   }
   function credentialForm(parent: HTMLElement, draft: Draft): void {
     const saved = state?.credentials?.[draft.provider.recordId];
-    const key = input(parent, `API Key（${saved?.hasSavedApiKey ? '已保存' : '未保存'}；只写，留空保留）`, 'provider-api-key', draft.apiKey,
+    const key = input(parent, `API Key (${saved?.hasSavedApiKey ? 'saved' : 'not saved'}; write-only, leave blank to keep)`, 'provider-api-key', draft.apiKey,
       (value) => { draft.apiKey = value; draft.removeKey = false; mark(draft); }, 'password');
-    key.placeholder = saved?.hasSavedApiKey ? '已保存；不会回显现有密钥' : '留空时使用环境变量';
-    check(parent, '删除已保存 API Key，恢复环境变量认证', 'provider-remove-key', draft.removeKey,
+    key.placeholder = saved?.hasSavedApiKey ? 'Saved; existing key is not displayed' : 'Leave blank to use env var';
+    check(parent, 'Remove saved API key and revert to env var auth', 'provider-remove-key', draft.removeKey,
       (value) => { draft.removeKey = value; if (value) draft.apiKey = ''; mark(draft); render(); });
     const details = element('details'); details.dataset.section = `${draft.provider.recordId}-headers`;
-    details.append(element('summary', '私密请求头（独立加密保存）'),
-      element('p', '已有值不回显。只提交改动；编辑已有请求头后留空会删除该项。', 'pm-muted'));
-    check(details, '清空全部已保存请求头', 'provider-clear-headers', draft.clearHeaders,
+    details.append(element('summary', 'Private headers (encrypted separately)'),
+      element('p', 'Existing values are never displayed. Only changes are submitted; clearing an existing header value removes it.', 'pm-muted'));
+    check(details, 'Clear all saved headers', 'provider-clear-headers', draft.clearHeaders,
       (value) => { draft.clearHeaders = value; mark(draft); });
     draft.headers.forEach((header, index) => {
       const row = element('div', undefined, 'pm-header');
-      const name = input(row, '请求头名称', `header-${index}-name`, header.name, (value) => {
+      const name = input(row, 'Header name', `header-${index}-name`, header.name, (value) => {
         if (header.name) delete draft.headerPatch[header.name]; header.name = value;
         if (header.name && header.value) draft.headerPatch[header.name] = header.value; mark(draft);
       }); name.readOnly = header.existing;
-      const value = input(row, header.existing ? '新值（已保存，留空保留至编辑）' : '请求头值', `header-${index}-value`, header.value,
+      const value = input(row, header.existing ? 'New value (saved, leave blank to keep)' : 'Header value', `header-${index}-value`, header.value,
         (text) => { header.value = text; if (header.name) draft.headerPatch[header.name] = text; mark(draft); }, 'password');
-      value.placeholder = header.existing ? '已有值已隐藏' : '';
-      row.append(button('删除', `remove-header-${index}`, () => {
+      value.placeholder = header.existing ? 'Existing value hidden' : '';
+      row.append(button('Delete', `remove-header-${index}`, () => {
         if (header.existing) draft.headerPatch[header.name] = ''; else delete draft.headerPatch[header.name];
         draft.headers.splice(index, 1); mark(draft); render();
       })); details.append(row);
     });
-    details.append(button('添加私密请求头', 'add-header', () => { draft.headers.push({ name: '', value: '', existing: false }); mark(draft); render(); }));
+    details.append(button('Add private header', 'add-header', () => { draft.headers.push({ name: '', value: '', existing: false }); mark(draft); render(); }));
     parent.append(details);
   }
   function discovery(parent: HTMLElement, draft: Draft): void {
     const section = element('details'); section.dataset.section = `${draft.provider.recordId}-discovery`;
-    section.append(element('summary', '从 API 获取模型目录'));
-    section.append(button('获取目录', 'discover-models', async () => {
+    section.append(element('summary', 'Fetch model catalog from API'));
+    section.append(button('Fetch catalog', 'discover-models', async () => {
       try {
         busy = true; error = '';
         const result = await call('discover', { ...(draft.base ? { providerRecordId: draft.provider.recordId } : {}),
@@ -622,25 +688,35 @@ export function mountProviderManager(
         }])).values()];
         discoveryOwner = draft.provider.recordId; discoverySearch = '';
         discoverySelected = new Set(draft.provider.models.map((model) => model.id));
-      } catch (failure) { error = cleanMessage(failure); }
+      } catch (failure) {
+        const message = cleanMessage(failure);
+        error = message;
+        if (!disposed) {
+          // Keep discovery errors visible right inside the card.
+          info = '';
+        }
+      }
       finally { busy = false; if (!disposed) render(); }
     }));
+    if (error && discoveryOwner === draft.provider.recordId) {
+      const errBox = notice(section, error); errBox.classList.add('pm-error'); errBox.setAttribute('role', 'alert');
+    }
     if (discoveryOwner === draft.provider.recordId) {
       section.open = true;
-      section.append(element('p', '已配置模型默认勾选；目录未返回的手工模型会保留。目录中的上下文窗口、输出上限、图像与推理能力会预填到新模型（已有字段不覆盖），思考档位不会自动猜测。应用到草稿后仍需保存此卡片。', 'pm-muted'));
+      section.append(element('p', 'Configured models are checked by default; manual models not returned by the catalog are preserved. Context window, max output, vision, and reasoning capabilities prefill new models without overwriting existing fields. Reasoning effort keys are not guessed. Save this card after applying.', 'pm-muted'));
       const list = element('div');
       function results(): void {
         list.replaceChildren();
         for (const model of discovered.filter((item) => `${item.id} ${item.name || ''}`.toLowerCase().includes(discoverySearch.toLowerCase()))) {
           const summary = discoverySummary(model);
-          check(list, `${model.name || model.id} · ${model.id}${summary ? `（${summary}）` : ''}`, `discover-${model.id}`,
+          check(list, `${model.name || model.id} · ${model.id}${summary ? ` (${summary})` : ''}`, `discover-${model.id}`,
             discoverySelected.has(model.id),
             (value) => { if (value) discoverySelected.add(model.id); else discoverySelected.delete(model.id); });
         }
-        if (!list.childElementCount) list.append(element('p', '没有匹配的模型。', 'pm-muted'));
+        if (!list.childElementCount) list.append(element('p', 'No matching models.', 'pm-muted'));
       }
-      input(section, '搜索目录', 'discover-search', discoverySearch, (value) => { discoverySearch = value; results(); }); results(); section.append(list);
-      section.append(button('应用勾选到卡片草稿', 'apply-discovery', () => {
+      input(section, 'Search catalog', 'discover-search', discoverySearch, (value) => { discoverySearch = value; results(); }); results(); section.append(list);
+      section.append(button('Apply selection to draft', 'apply-discovery', () => {
         try {
           const returned = new Set(discovered.map((model) => model.id));
           draft.provider.models = draft.provider.models.filter((model) => !returned.has(model.id) || discoverySelected.has(model.id));
@@ -652,7 +728,9 @@ export function mountProviderManager(
             prefillFromCatalog(created, entry);
             draft.provider.models.push(created);
           }
-          mark(draft); discoveryOwner = ''; render();
+          mark(draft); discoveryOwner = '';
+          info = 'Models added to draft. Click "Save Provider" below to save them.';
+          render();
         } catch (failure) { error = cleanMessage(failure); render(); }
       }));
     }
@@ -663,13 +741,13 @@ export function mountProviderManager(
     const result = rebaseProviderEdit(rebase.base, rebase.latest, rebase.incoming, rebase.choices);
     rebase.fields = result.fields;
     if (result.fields.some((field) => !rebase.choices[field.id])) {
-      error = '请为每个冲突字段明确选择本地或服务器版本。'; render(); return;
+      error = 'Choose local or server version for every conflicting field.'; render(); return;
     }
     if (!result.value) {
       // Adopting a server deletion needs no write; deleting an edited live record still uses CAS.
       if (rebase.latest && !await mutate('delete', { base: copy(rebase.latest) }, draft)) return;
       drafts.delete(draft.provider.recordId); active = null; pending = undefined;
-      error = ''; info = '已采用删除'; render(); return;
+      error = ''; info = 'Deletion adopted'; render(); return;
     }
     draft.base = copy(rebase.latest); draft.providerId = result.value.providerId; draft.provider = result.value.provider;
     draft.jsonDrafts = {}; draft.jsonErrors = {}; delete draft.rebase;
@@ -678,77 +756,83 @@ export function mountProviderManager(
   }
   function conflictForm(parent: HTMLElement, draft: Draft): void {
     const rebase = draft.rebase; if (!rebase) return;
-    const prompt = notice(parent, rebase.deferred ? '冲突尚未处理；卡片和秘密草稿已保留。' :
-      '已读取最新卡片并按 UUID 合并无冲突字段。请逐项决定冲突字段；选择完成前不会写入。', true);
+    const prompt = notice(parent, rebase.deferred ? 'Conflicts are unresolved; card and secret drafts have been preserved.' :
+      'Fetched latest card and merged non-conflicting fields by UUID. Choose how to resolve each conflict below before writing.', true);
     prompt.dataset.conflictPrompt = '';
     if (rebase.deferred) {
-      prompt.append(button('继续处理冲突', 'resume-conflicts', () => { rebase.deferred = false; render(); })); return;
+      prompt.append(button('Resume resolving conflicts', 'resume-conflicts', () => { rebase.deferred = false; render(); })); return;
     }
-    if (!rebase.fields.length) prompt.append(element('p', '最新版本已无冲突，可按最新 base 重试保存。'));
+    if (!rebase.fields.length) prompt.append(element('p', 'No conflicts remain against the latest version. You can retry saving.'));
     rebase.fields.forEach((field, index) => {
       const row = element('section', undefined, 'pm-preview'); row.dataset.conflictPath = field.path;
       row.append(element('h4', field.path), element('p', field.kind === 'delete/edit' ?
-        '删除与编辑冲突：必须明确决定保留（恢复）记录或采用删除。' : '只选择此冲突字段；服务器的其他修改会保留。', 'pm-muted'));
-      const values = element('details'); values.append(element('summary', '比较此字段'));
-      values.append(element('pre', `本地：${field.localDeleted ? '（已删除）' : cleanMessage(JSON.stringify(field.local, null, 2))}\n服务器：${field.serverDeleted ? '（已删除）' : cleanMessage(JSON.stringify(field.server, null, 2))}`)); row.append(values);
-      const local = button(field.localDeleted ? '采用本地删除' : field.serverDeleted ? '恢复本地记录' : '保留本地', `conflict-local-${index}`, () => {
+        'Delete/edit conflict: explicitly choose to restore the record or adopt the deletion.' : 'Choose only this field; other server changes are preserved.', 'pm-muted'));
+      const values = element('details'); values.append(element('summary', 'Compare field'));
+      values.append(element('pre', `Local: ${field.localDeleted ? '(deleted)' : cleanMessage(JSON.stringify(field.local, null, 2))}\nServer: ${field.serverDeleted ? '(deleted)' : cleanMessage(JSON.stringify(field.server, null, 2))}`)); row.append(values);
+      const local = button(field.localDeleted ? 'Adopt local deletion' : field.serverDeleted ? 'Restore local record' : 'Keep local', `conflict-local-${index}`, () => {
         rebase.choices[field.id] = 'local'; rebase.fields = rebaseProviderEdit(rebase.base, rebase.latest, rebase.incoming, rebase.choices).fields; render();
       });
-      const server = button(field.serverDeleted ? '采用服务器删除' : field.localDeleted ? '保留服务器记录' : '采用服务器', `conflict-server-${index}`, () => {
+      const server = button(field.serverDeleted ? 'Adopt server deletion' : field.localDeleted ? 'Keep server record' : 'Use server', `conflict-server-${index}`, () => {
         rebase.choices[field.id] = 'server'; rebase.fields = rebaseProviderEdit(rebase.base, rebase.latest, rebase.incoming, rebase.choices).fields; render();
       });
       local.setAttribute('aria-pressed', String(rebase.choices[field.id] === 'local'));
       server.setAttribute('aria-pressed', String(rebase.choices[field.id] === 'server'));
       row.append(local, server); prompt.append(row);
     });
-    const retry = button('按选择重试保存', 'retry-conflicts', () => resolveRebase(draft), true);
+    const retry = button('Retry save with selections', 'retry-conflicts', () => resolveRebase(draft), true);
     retry.disabled = busy || rebase.fields.some((field) => !rebase.choices[field.id]);
-    prompt.append(retry, button('暂不处理', 'defer-conflicts', () => { rebase.deferred = true; error = ''; info = '草稿已保留'; render(); }));
+    prompt.append(retry, button('Defer', 'defer-conflicts', () => { rebase.deferred = true; error = ''; info = 'Draft preserved'; render(); }));
   }
   function providerForm(parent: HTMLElement, draft: Draft): void {
     const card = element('section', undefined, 'pm-card'); card.dataset.providerRecordId = draft.provider.recordId;
-    const badge = element('p', draft.dirty ? '有未保存修改' : '已保存', 'pm-muted'); badge.dataset.draftStatus = ''; card.append(badge);
+    const badge = element('p', draft.dirty ? 'Unsaved changes' : 'Saved', 'pm-muted'); badge.dataset.draftStatus = ''; card.append(badge);
     conflictForm(card, draft);
     if (pending !== undefined) {
-      const prompt = notice(card, '当前卡片有未保存修改。请选择保存、放弃，或留在此卡片。', true); prompt.dataset.dirtyPrompt = '';
+      const prompt = notice(card, 'This card has unsaved changes. Save, discard, or stay on this card.', true); prompt.dataset.dirtyPrompt = '';
       const next = pending;
-      prompt.append(button('保存并切换', 'dirty-save', async () => { if (await save(draft)) finishSwitch(next); }),
-        button('放弃并切换', 'dirty-discard', () => { drafts.delete(draft.provider.recordId); finishSwitch(next); }),
-        button('留在此卡片', 'dirty-stay', () => { pending = undefined; render(); }));
+      prompt.append(button('Save and switch', 'dirty-save', async () => { if (await save(draft)) finishSwitch(next); }),
+        button('Discard and switch', 'dirty-discard', () => { drafts.delete(draft.provider.recordId); finishSwitch(next); }),
+        button('Stay on this card', 'dirty-stay', () => { pending = undefined; render(); }));
     }
     const form = element('form'); form.noValidate = true; form.addEventListener('submit', (event) => { event.preventDefault(); if (!busy) void save(draft); });
     const grid = element('div', undefined, 'pm-grid'); form.append(grid);
     input(grid, 'Provider ID', 'provider-id', draft.providerId, (value) => { draft.providerId = value; mark(draft); });
-    input(grid, '显示名称', 'provider-display-name', draft.provider.displayName, (value) => optionalText(draft, draft.provider, 'displayName', value));
+    input(grid, 'Display Name', 'provider-display-name', draft.provider.displayName, (value) => optionalText(draft, draft.provider, 'displayName', value));
     input(grid, 'Base URL', 'provider-base-url', draft.provider.baseURL, (value) => { draft.provider.baseURL = value; mark(draft); }, 'url');
-    select(grid, 'API 协议', 'provider-api', draft.provider.api, APIS.map((api) => ({ value: api, label: api })),
+    select(grid, 'API Protocol', 'provider-api', draft.provider.api, APIS.map((api) => ({ value: api, label: api })),
       (value) => { draft.provider.api = value as ProviderApi; mark(draft); });
-    input(grid, 'API Key 环境变量名称', 'provider-api-key-env', draft.provider.apiKeyEnv,
+    const envInput = input(grid, 'API Key Env Var Name', 'provider-api-key-env', draft.provider.apiKeyEnv,
       (value) => optionalText(draft, draft.provider, 'apiKeyEnv', value));
-    check(form, '启用 Provider', 'provider-enabled', draft.provider.enabled !== false, (value) => { draft.provider.enabled = value; mark(draft); });
+    envInput.placeholder = 'Optional, e.g. OPENAI_API_KEY (not the key itself)';
+    check(form, 'Enable Provider', 'provider-enabled', draft.provider.enabled !== false, (value) => { draft.provider.enabled = value; mark(draft); });
     credentialForm(form, draft); advanced(form, draft, draft.provider, 'provider'); discovery(form, draft);
-    form.append(element('h3', '模型记录'));
-    if (!draft.provider.models.length) form.append(element('p', '尚无模型。请手工添加或从目录勾选；新模型不会自动取得角色资格。', 'pm-muted'));
+    form.append(element('h3', 'Models'));
+    if (!draft.provider.models.length) form.append(element('p', 'No models yet. Add one manually or select from the catalog; new models do not join role lists automatically.', 'pm-muted'));
     draft.provider.models.forEach((model, index) => modelForm(form, draft, model, index));
-    form.append(button('添加模型', 'add-model', () => {
+    form.append(button('Add Model', 'add-model', () => {
       try { draft.provider.models.push(newModel()); mark(draft); render(); } catch (failure) { error = cleanMessage(failure); render(); }
     }));
+    if (error) {
+      const inlineError = notice(form, error); inlineError.classList.add('pm-error'); inlineError.setAttribute('role', 'alert');
+    } else if (info && draft.dirty) {
+      form.append(element('p', info, 'pm-muted'));
+    }
     const actions = element('div', undefined, 'pm-actions'); actions.append(
-      button('保存此 Provider', 'save-provider', () => save(draft), true),
-      button('取消此卡片修改', 'cancel-provider', () => { drafts.delete(draft.provider.recordId); pending = undefined;
+      button('Save Provider', 'save-provider', () => save(draft), true),
+      button('Discard Changes', 'cancel-provider', () => { drafts.delete(draft.provider.recordId); pending = undefined;
         if (!draft.base) active = null; render(); }),
-      button('导出此 Provider', 'export-provider', () => exportConfig(draft.provider.recordId)));
+      button('Export Provider', 'export-provider', () => exportConfig(draft.provider.recordId)));
     form.append(actions);
     if (draft.rebase) form.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement | HTMLTextAreaElement>('input,button,select,textarea')
       .forEach((control) => { if (control.dataset.action !== 'cancel-provider') control.disabled = true; });
     card.append(form);
     if (deletePending === draft.provider.recordId) {
-      const confirmation = notice(card, '删除此 Provider 将同时删除模型和已保存凭据。旧会话的后续调用需要重新选择；此卡片未保存的草稿也会放弃。', true);
-      confirmation.append(button('确认删除 Provider', 'confirm-delete-provider', async () => {
+      const confirmation = notice(card, 'Deleting this provider will also remove its models and saved credentials. Existing sessions will need to re-select a model; unsaved changes on this card will be discarded.', true);
+      confirmation.append(button('Confirm Delete Provider', 'confirm-delete-provider', async () => {
         if (await mutate('delete', { base: copy(draft.base!) }, draft)) {
           drafts.delete(draft.provider.recordId); active = null; deletePending = null; render();
         }
-      }), button('保留 Provider', 'cancel-delete-provider', () => { deletePending = null; render(); }));
+      }), button('Keep Provider', 'cancel-delete-provider', () => { deletePending = null; render(); }));
     }
     parent.append(card);
   }
@@ -759,8 +843,8 @@ export function mountProviderManager(
     });
   }
   function targetOptions(allowDefault: boolean, current: RoutingTarget): { value: string; label: string; disabled?: boolean }[] {
-    const entries = [...(allowDefault ? [{ value: JSON.stringify('default'), label: 'default · 跟随全局默认' }] : []),
-      { value: JSON.stringify('origin'), label: 'origin · 保留原生调用' }];
+    const entries = [...(allowDefault ? [{ value: JSON.stringify('default'), label: 'default · follow global default' }] : []),
+      { value: JSON.stringify('origin'), label: 'origin · keep native call' }];
     for (const [providerId, provider] of Object.entries(state?.config?.providers || {})) for (const model of provider.models) {
       const efforts = model.reasoningEfforts ? Object.keys(model.reasoningEfforts) : [];
       for (const effort of efforts.length ? efforts : [undefined]) {
@@ -771,32 +855,32 @@ export function mountProviderManager(
       }
     }
     const selected = targetValue(current);
-    if (!entries.some((entry) => entry.value === selected)) entries.push({ value: selected, label: '失效目标（保留原引用；请选择替代目标）' });
+    if (!entries.some((entry) => entry.value === selected)) entries.push({ value: selected, label: 'Invalid target (reference kept; select a replacement)' });
     return entries;
   }
   function routing(parent: HTMLElement, existing?: HTMLElement): void {
     const config = state?.config; if (!config) return;
     const section = existing ?? element('section', undefined, 'pm-card');
     section.replaceChildren();
-    section.append(element('h3', '内部辅助生成映射'),
-      element('p', '选择后立即保存。default 动态跟随全局目标；映射不固定到会话镜像中。', 'pm-muted'),
-      element('p', '子代理（子会话）中未匹配到已保存模型的原生请求默认保留原生调用；选择目标后改走该模型，主会话不受影响。', 'pm-muted'));
-    const defaultControl = select(section, '全局默认目标', 'default-target', targetValue(config.routing.defaultTarget),
+    section.append(element('h3', 'Internal Auxiliary Generation Routing'),
+      element('p', 'Changes save immediately. "default" follows the global target dynamically; routing is not pinned into session snapshots.', 'pm-muted'),
+      element('p', 'Native requests from subagents that do not match a saved model keep the native call by default; choosing a target routes them there without affecting the main session.', 'pm-muted'));
+    const defaultControl = select(section, 'Global default target', 'default-target', targetValue(config.routing.defaultTarget),
       targetOptions(false, config.routing.defaultTarget), (value) => {
         void mutateMapping('set-default', { target: JSON.parse(value), revision: state!.revision }, defaultControl);
       });
     const descendantTarget = config.routing.descendantNativeTarget ?? 'origin';
-    const descendantControl = select(section, '子代理原生请求', 'descendant-native-target', targetValue(descendantTarget),
+    const descendantControl = select(section, 'Subagent native requests', 'descendant-native-target', targetValue(descendantTarget),
       targetOptions(false, descendantTarget), (value) => {
         void mutateMapping('set-descendant-target', { target: JSON.parse(value), revision: state!.revision }, descendantControl);
       });
     for (const rule of config.routing.rules) {
       const row = element('div', undefined, 'pm-rule'); row.append(element('span', rule.sourceModel));
-      const ruleControl = select(row, '此行目标', `rule-${rule.sourceModel}`, targetValue(rule.target), targetOptions(true, rule.target),
+      const ruleControl = select(row, 'Target for this rule', `rule-${rule.sourceModel}`, targetValue(rule.target), targetOptions(true, rule.target),
         (value) => {
           void mutateMapping('set-rule', { sourceModel: rule.sourceModel, target: JSON.parse(value), revision: state!.revision }, ruleControl);
         });
-      const remove = button('删除映射', `delete-rule-${rule.sourceModel}`, () =>
+      const remove = button('Delete rule', `delete-rule-${rule.sourceModel}`, () =>
         mutateMapping('delete-rule', { sourceModel: rule.sourceModel, revision: state!.revision }, remove, { structural: true }));
       row.append(remove); section.append(row);
     }
@@ -823,7 +907,7 @@ export function mountProviderManager(
         yaml: importYaml, mode: importMode, ...(importScope ? { providerRecordId: importScope } : {}),
       });
       if (disposed) return;
-      if (typeof result?.token !== 'string' || !result.preview) throw new Error('主机未返回有效预览；尚未执行任何导入或迁移。');
+      if (typeof result?.token !== 'string' || !result.preview) throw new Error('Host did not return a valid preview; no import or migration was performed.');
       const value = copy(result.preview), config: ProviderConfig | undefined = value.config ? copy(value.config) : undefined;
       preview = { kind, token: result.token, value, config,
         ids: Object.fromEntries(Object.entries(config?.providers || {}).map(([id, provider]) => [provider.recordId, id])) };
@@ -832,15 +916,15 @@ export function mountProviderManager(
   }
   async function exportConfig(providerRecordId?: string): Promise<void> {
     try { const result = await call('export', providerRecordId ? { providerRecordId } : {});
-      if (typeof result?.yaml !== 'string') throw new Error('主机未返回 YAML 导出。');
+      if (typeof result?.yaml !== 'string') throw new Error('Host did not return exported YAML.');
       exportYaml = result.yaml; error = '';
     } catch (failure) { error = cleanMessage(failure); } if (!disposed) render();
   }
   function previewPanel(parent: HTMLElement): void {
     if (!preview) return;
     const current = preview, section = element('section', undefined, 'pm-preview'); section.dataset.preview = current.kind;
-    section.append(element('h3', current.kind === 'migration' ? '旧配置迁移预览' : '配置导入预览'));
-    notice(section, '此预览尚未应用。请检查分组、模型和警告；只有点击下方确认按钮后才写入。', true);
+    section.append(element('h3', current.kind === 'migration' ? 'Legacy Config Migration Preview' : 'Config Import Preview'));
+    notice(section, 'This preview has not been applied yet. Review groups, models, and warnings before confirming.', true);
     if (Array.isArray(current.value.warnings) && current.value.warnings.length) {
       const warnings = element('ul'); current.value.warnings.forEach((warning: any) => warnings.append(element('li',
         typeof warning === 'string' ? warning : warning.message || safeSummary(warning)))); section.append(warnings);
@@ -848,15 +932,15 @@ export function mountProviderManager(
     const extra = Object.fromEntries(Object.entries(current.value).filter(([key]) => !['config', 'warnings', 'secrets'].includes(key)));
     if (Object.keys(extra).length) section.append(element('pre', safeSummary(extra)));
     if (current.config) for (const [id, provider] of Object.entries(current.config.providers)) {
-      const group = element('section', undefined, 'pm-model'); group.append(element('h4', `${provider.displayName || id} · ${provider.models.length} 个模型`));
+      const group = element('section', undefined, 'pm-model'); group.append(element('h4', `${provider.displayName || id} · ${provider.models.length} models`));
       const idInput = input(group, 'Provider ID', `preview-provider-${provider.recordId}-id`, current.ids[provider.recordId], (value) => { current.ids[provider.recordId] = value; });
       idInput.readOnly = current.kind === 'import';
-      if (current.kind === 'migration') input(group, 'Provider 显示名称', `preview-provider-${provider.recordId}-name`, provider.displayName,
+      if (current.kind === 'migration') input(group, 'Provider Display Name', `preview-provider-${provider.recordId}-name`, provider.displayName,
         (value) => { if (value) provider.displayName = value; else delete provider.displayName; });
-      else group.append(element('p', '导入预览由主机 token 固定；调整后请重新生成预览。', 'pm-muted'));
+      else group.append(element('p', 'Import preview is bound to the host token; regenerate the preview after changes.', 'pm-muted'));
       for (const model of provider.models) {
         group.append(element('p', `${model.name || model.id} · ${model.id} · ${model.recordId}`));
-        if (current.kind === 'migration') select(group, '模型所属 Provider', `preview-model-${model.recordId}-provider`, provider.recordId,
+        if (current.kind === 'migration') select(group, 'Provider for model', `preview-model-${model.recordId}-provider`, provider.recordId,
           Object.entries(current.config.providers).map(([providerId, item]) => ({ value: item.recordId, label: item.displayName || providerId })), (value) => {
             const destination = Object.values(current.config!.providers).find((item) => item.recordId === value);
             if (destination && destination !== provider) { provider.models = provider.models.filter((item) => item.recordId !== model.recordId); destination.models.push(model); render(); }
@@ -864,14 +948,14 @@ export function mountProviderManager(
       }
       section.append(group);
     }
-    section.append(button(current.kind === 'migration' ? '确认迁移并保存' : '确认导入并保存', 'confirm-preview', async () => {
+    section.append(button(current.kind === 'migration' ? 'Confirm Migration & Save' : 'Confirm Import & Save', 'confirm-preview', async () => {
       let config: ProviderConfig | undefined;
       if (current.kind === 'migration' && current.config) {
         config = copy(current.config); const providers: ProviderConfig['providers'] = {};
         for (const provider of Object.values(config.providers)) {
           const id = current.ids[provider.recordId];
           if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) || ['__proto__', 'constructor', 'prototype'].includes(id) || own(providers, id)) {
-            error = '迁移预览中的 Provider ID 无效或重复。'; render(); return;
+            error = 'Invalid or duplicate Provider ID in migration preview.'; render(); return;
           }
           providers[id] = provider;
         }
@@ -880,25 +964,180 @@ export function mountProviderManager(
       if (await mutate(current.kind === 'migration' ? 'confirm-migration' : 'confirm-import', {
         token: current.token, ...(config ? { config } : {}),
       })) { preview = undefined; importYaml = ''; render(); }
-    }, true), button('取消此预览', 'cancel-preview', () => { preview = undefined; render(); })); parent.append(section);
+    }, true), button('Cancel Preview', 'cancel-preview', () => { preview = undefined; render(); })); parent.append(section);
   }
   function transfer(parent: HTMLElement): void {
     const section = element('details'); section.dataset.section = 'transfer';
-    section.append(element('summary', '导入与导出 YAML（不包含已保存密钥）'));
-    section.append(button('导出全部配置', 'export-all', () => exportConfig()));
-    const label = element('label', undefined, 'pm-field'); label.append(element('span', '待导入 YAML'));
+    section.append(element('summary', 'Import & Export YAML (saved secrets excluded)'));
+    section.append(button('Export All Config', 'export-all', () => exportConfig()));
+    const label = element('label', undefined, 'pm-field'); label.append(element('span', 'YAML to import'));
     const area = element('textarea'); area.name = 'import-yaml'; area.dataset.field = 'import-yaml'; area.value = importYaml;
     area.addEventListener('input', () => { importYaml = area.value; }); label.append(area); section.append(label);
-    select(section, '导入模式', 'import-mode', importMode, [{ value: 'merge', label: '合并（按记录 UUID）' },
-      { value: 'replace', label: '替换（先在预览中检查删除项）' }], (value) => { importMode = value as 'merge' | 'replace'; });
-    select(section, '导入范围', 'import-scope', importScope, [{ value: '', label: '完整配置' },
+    select(section, 'Import Mode', 'import-mode', importMode, [{ value: 'merge', label: 'Merge (by record UUID)' },
+      { value: 'replace', label: 'Replace (review removals in preview first)' }], (value) => { importMode = value as 'merge' | 'replace'; });
+    select(section, 'Import Scope', 'import-scope', importScope, [{ value: '', label: 'Full configuration' },
       ...Object.entries(state?.config?.providers || {}).map(([id, provider]) => ({ value: provider.recordId, label: provider.displayName || id }))],
       (value) => { importScope = value; });
-    section.append(button('生成导入预览', 'preview-import', () => makePreview('import')));
+    section.append(button('Preview Import', 'preview-import', () => makePreview('import')));
     if (exportYaml !== undefined) {
-      const outputLabel = element('label', undefined, 'pm-field'); outputLabel.append(element('span', '导出 YAML（可复制）'));
+      const outputLabel = element('label', undefined, 'pm-field'); outputLabel.append(element('span', 'Exported YAML (copyable)'));
       const output = element('textarea'); output.readOnly = true; output.value = exportYaml; output.dataset.field = 'export-yaml';
       outputLabel.append(output); section.append(outputLabel);
+    }
+    parent.append(section);
+  }
+  /** One-click wizard: name + API link + key -> protocol hint -> model directory -> config + encrypted key. */
+  function quickAddApi(): ProviderApi {
+    return quickAdd.apiChoice === 'auto' ? detectProviderApi(quickAdd.baseURL) : quickAdd.apiChoice;
+  }
+  function quickAddProblems(): string[] {
+    const problems: string[] = [];
+    if (!quickAdd.name.trim()) problems.push('Enter a provider name.');
+    try {
+      const url = new URL(quickAdd.baseURL.trim());
+      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password
+        || [...url.searchParams.keys()].some((key) => /key|token|secret|signature/i.test(key))) throw new Error();
+    } catch { problems.push('Enter a valid HTTP(S) API URL without embedded secrets.'); }
+    if (quickAdd.apiKeyEnv.trim() && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(quickAdd.apiKeyEnv.trim()))
+      problems.push('Invalid environment variable name.');
+    return problems;
+  }
+  function quickAddEntries(raw: unknown[]): DiscoveredEntry[] {
+    const entries: DiscoveredEntry[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const record = item as Record<string, unknown>;
+      if (typeof record.id !== 'string') continue;
+      entries.push({ id: record.id,
+        ...(typeof record.name === 'string' && record.name ? { name: record.name } : {}),
+        ...(positiveNumber(record.contextWindow) ? { contextWindow: record.contextWindow } : {}),
+        ...(positiveNumber(record.maxOutputTokens) ? { maxOutputTokens: record.maxOutputTokens } : {}),
+        ...(typeof record.supportsVision === 'boolean' ? { supportsVision: record.supportsVision } : {}),
+        ...(typeof record.supportsThinking === 'boolean' ? { supportsThinking: record.supportsThinking } : {}),
+      });
+    }
+    return [...new Map(entries.map((item) => [item.id, item])).values()];
+  }
+  async function quickAddDiscover(): Promise<{ api: ProviderApi; entries: DiscoveredEntry[] } | undefined> {
+    if (busy || disposed) return undefined;
+    const problems = quickAddProblems();
+    if (problems.length) { error = problems.join('\n'); render(); return undefined; }
+    const api = quickAddApi(), baseURL = quickAdd.baseURL.trim();
+    const payload = { api, baseURL,
+      ...(quickAdd.apiKey ? { apiKey: quickAdd.apiKey } : {}),
+      ...(quickAdd.apiKeyEnv.trim() ? { apiKeyEnv: quickAdd.apiKeyEnv.trim() } : {}) };
+    busy = true; ++request; error = ''; info = 'Fetching model catalog from API…';
+    container.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement | HTMLTextAreaElement>('input,button,select,textarea')
+      .forEach((control) => { control.disabled = true; });
+    try {
+      const result = await call('discover', payload);
+      if (disposed) return undefined;
+      const entries = quickAddEntries(Array.isArray(result?.models) ? result.models : []);
+      if (!entries.length) {
+        error = 'Model catalog is empty: check the API URL, protocol, and key, or add models manually to an existing provider.';
+        info = ''; return undefined;
+      }
+      return { api, entries };
+    } catch (failure) {
+      if (!disposed) { error = cleanMessage(failure); info = ''; }
+      return undefined;
+    } finally { busy = false; if (!disposed) render(); }
+  }
+  async function quickAddCommit(entries: DiscoveredEntry[], api: ProviderApi): Promise<boolean> {
+    if (busy || disposed) return false;
+    const name = quickAdd.name.trim(), baseURL = quickAdd.baseURL.trim();
+    const recordId = uuid();
+    const providerId = providerIdForName(name, state?.config?.providers || {});
+    const draft: Draft = { providerId, provider: { recordId, displayName: name, baseURL, api, models: [] },
+      base: null, dirty: true, apiKey: quickAdd.apiKey, removeKey: false,
+      headers: [], headerPatch: {}, clearHeaders: false, jsonErrors: {}, jsonDrafts: {} };
+    if (quickAdd.apiKeyEnv.trim()) draft.provider.apiKeyEnv = quickAdd.apiKeyEnv.trim();
+    for (const entry of entries) {
+      const model = newModel(entry.id, entry.name);
+      prefillFromCatalog(model, entry);
+      draft.provider.models.push(model);
+    }
+    active = recordId;
+    const savedKey = !!draft.apiKey, count = draft.provider.models.length;
+    const ok = await save(draft);
+    if (ok && !disposed) {
+      quickAdd = { open: false, name: '', baseURL: '', apiChoice: 'auto', apiKey: '', apiKeyEnv: '' };
+      info = `Created provider "${name}" and saved ${count} models${savedKey ? ' (API key encrypted and saved)' : ''}.`;
+      render();
+    }
+    return ok;
+  }
+  async function quickAddRun(saveImmediately: boolean): Promise<void> {
+    const fetched = await quickAddDiscover();
+    if (!fetched || disposed) return;
+    if (saveImmediately) { await quickAddCommit(fetched.entries, fetched.api); return; }
+    quickAdd.result = { api: fetched.api, models: fetched.entries,
+      selected: new Set(fetched.entries.map((item) => item.id)), search: '' };
+    info = `Fetched ${fetched.entries.length} models. Select models to save.`;
+    render();
+  }
+  function quickAddPanel(parent: HTMLElement): void {
+    if (!quickAdd.open && !quickAdd.result) return;
+    const section = element('section', undefined, 'pm-card pm-quick-card'); section.dataset.quickAdd = 'true';
+    section.append(element('h3', 'Quick Add Custom Provider'),
+      element('p', 'Enter a name and API URL to auto-detect the protocol and fetch the model catalog. Saving writes YAML config and encrypted credentials (API keys are never written to YAML).', 'pm-muted'));
+    const grid = element('div', undefined, 'pm-grid');
+    const detected = element('p', undefined, 'pm-muted');
+    detected.dataset.quickDetected = '';
+    const updateDetected = () => {
+      detected.textContent = quickAdd.apiChoice === 'auto'
+        ? `Auto-detected protocol: ${detectProviderApi(quickAdd.baseURL)}` : `Manual protocol: ${quickAdd.apiChoice}`;
+    };
+    updateDetected();
+    input(grid, 'Provider Name', 'quick-name', quickAdd.name, (value) => { quickAdd.name = value; });
+    input(grid, 'API URL (Base URL or full endpoint URL)', 'quick-base-url', quickAdd.baseURL, (value) => { quickAdd.baseURL = value; updateDetected(); }, 'url');
+    select(grid, 'API Protocol', 'quick-api', quickAdd.apiChoice,
+      [{ value: 'auto', label: 'Auto-detect (recommended)' }, ...APIS.map((api) => ({ value: api, label: api }))],
+      (value) => { quickAdd.apiChoice = value as 'auto' | ProviderApi; updateDetected(); });
+    input(grid, 'API Key (write-only, encrypted; leave blank to use env var)', 'quick-api-key', quickAdd.apiKey, (value) => { quickAdd.apiKey = value; }, 'password');
+    const quickEnvInput = input(grid, 'API Key Env Var Name (optional)', 'quick-api-key-env', quickAdd.apiKeyEnv, (value) => { quickAdd.apiKeyEnv = value; });
+    quickEnvInput.placeholder = 'Only if no API key entered (e.g. OPENAI_API_KEY)';
+    section.append(grid, detected);
+    if (error) {
+      const inlineError = notice(section, error); inlineError.classList.add('pm-error'); inlineError.setAttribute('role', 'alert');
+    } else if (info && busy) {
+      section.append(element('p', info, 'pm-muted'));
+    }
+    const actions = element('div', undefined, 'pm-actions');
+    actions.append(
+      button('Fetch & Save All Models', 'quick-save', () => quickAddRun(true), true),
+      button('Fetch & Select Models', 'quick-fetch', () => quickAddRun(false)),
+      button('Close Wizard', 'quick-add-close', () => {
+        quickAdd = { open: false, name: '', baseURL: '', apiChoice: 'auto', apiKey: '', apiKeyEnv: '' };
+        error = ''; render();
+      }));
+    section.append(actions);
+    const result = quickAdd.result;
+    if (result) {
+      section.append(element('p', `Fetched ${result.models.length} models (protocol ${result.api}), all selected by default. Catalog capabilities prefill new models; reasoning efforts are not guessed.`, 'pm-muted'));
+      const list = element('div');
+      function results(): void {
+        list.replaceChildren();
+        const matches = result!.models.filter((item) => `${item.id} ${item.name || ''}`.toLowerCase().includes(result!.search.toLowerCase()));
+        for (const model of matches) {
+          const summary = discoverySummary(model);
+          check(list, `${model.name || model.id} · ${model.id}${summary ? ` (${summary})` : ''}`, `quick-model-${model.id}`,
+            result!.selected.has(model.id),
+            (value) => { if (value) result!.selected.add(model.id); else result!.selected.delete(model.id); });
+        }
+        if (!list.childElementCount) list.append(element('p', 'No matching models.', 'pm-muted'));
+      }
+      input(section, 'Search models', 'quick-search', result.search, (value) => { result.search = value; results(); });
+      results(); section.append(list);
+      section.append(button('Select All / None', 'quick-select-toggle', () => {
+        if (result.selected.size === result.models.length) result.selected.clear();
+        else result.selected = new Set(result.models.map((item) => item.id));
+        results();
+      }), button('Save Selected Models', 'quick-save-selected', () => {
+        const selected = result.models.filter((item) => result.selected.has(item.id));
+        if (!selected.length) { error = 'Select at least one model.'; render(); return; }
+        void quickAddCommit(selected, result.api);
+      }, true));
     }
     parent.append(section);
   }
@@ -948,31 +1187,52 @@ export function mountProviderManager(
       if (details.open) openDetails.add(details.dataset.section!); else openDetails.delete(details.dataset.section!);
     });
     container.replaceChildren(); const style = element('style'); style.textContent = STYLE; container.append(style);
-    container.append(element('h2', 'Provider 与模型管理'));
+    const headerBar = element('div', undefined, 'pm-header-bar');
+    const titleWrap = element('div');
+    titleWrap.append(
+      element('h2', 'Provider & Model Manager'),
+      element('p', 'Connect OpenAI, Anthropic, Gemini, OpenRouter, Ollama, or any compatible API locally.', 'pm-subtitle'),
+    );
     const toolbar = element('div', undefined, 'pm-toolbar'); toolbar.append(
-      button('重新载入', 'reload', () => reload()),
-      button('刷新原生模型目录', 'refresh', async () => {
-        if (await mutate('refresh', {})) info = '已保存。模型选择器会在下一次目录刷新时显示改动。';
-      })); container.append(toolbar);
+      button('Quick Add Provider', 'quick-add-open', () => {
+        if (state?.mode === 'legacy') {
+          info = '';
+          error = 'Migrate your existing legacy models first (click "Preview Legacy Migration" → "Confirm Migration & Save") to unlock Quick Add Provider.';
+          render(); return;
+        }
+        quickAdd.open = true; error = ''; render();
+      }, true),
+      button('Reload', 'reload', () => reload()),
+      button('Refresh Native Model Catalog', 'refresh', async () => {
+        if (await mutate('refresh', {})) info = 'Saved. The model picker will reflect changes on the next catalog refresh.';
+      }));
+    headerBar.append(titleWrap, toolbar);
+    container.append(headerBar);
     const feedback = element('div'); feedback.dataset.feedback = 'true'; feedback.setAttribute('aria-live', 'polite');
     container.append(feedback); updateFeedback();
-    if (!state) { container.append(element('p', error ? '配置尚未载入。' : '正在载入配置…')); return; }
+    if (!state) { container.append(element('p', error ? 'Configuration has not been loaded.' : 'Loading configuration…')); return; }
     if (state.error) notice(container, state.error, true);
-    if (state.status === 'stale') notice(container, '当前显示上一版有效配置；请先修复主机报告的配置错误。', true);
-    if (state.refresh) { const details = element('details'); details.append(element('summary', '目录刷新状态'), element('pre', safeSummary(state.refresh))); container.append(details); }
+    if (state.status === 'stale') notice(container, 'Showing the last valid configuration; fix the configuration error reported by the host first.', true);
+    if (state.refresh) { const details = element('details'); details.append(element('summary', 'Catalog refresh status'), element('pre', safeSummary(state.refresh))); container.append(details); }
     if (state.diagnostics?.length) {
-      const details = element('details'); details.append(element('summary', `配置诊断（${state.diagnostics.length}）`));
-      state.diagnostics.forEach((item) => details.append(element('p', `${item.path ? `${item.path}: ` : ''}${item.message || item.code || '目标不可用'}`))); container.append(details);
+      const details = element('details'); details.append(element('summary', `Config diagnostics (${state.diagnostics.length})`));
+      state.diagnostics.forEach((item) => details.append(element('p', `${item.path ? `${item.path}: ` : ''}${item.message || item.code || 'Target unavailable'}`))); container.append(details);
     }
     if (state.mode === 'legacy') {
-      notice(container, '当前仍使用旧配置。先生成迁移预览并检查警告；确认前不会自动迁移。', true);
-      container.append(button('生成旧配置迁移预览', 'preview-migration', () => makePreview('migration')));
+      const legacyCard = element('section', undefined, 'pm-legacy-card');
+      legacyCard.append(
+        element('h3', 'Finish 1-time migration to add custom providers'),
+        element('p', 'Still using legacy configuration. Generate a migration preview and review warnings first; nothing migrates until confirmed. Once saved, Quick Add Provider and per-provider settings unlock here.', 'pm-muted'),
+        button('Preview Legacy Migration', 'preview-migration', () => makePreview('migration'), true),
+      );
+      container.append(legacyCard);
       previewPanel(container); return;
     }
     if (state.canInitialize && state.status === 'missing') {
-      notice(container, '尚未创建 provider 配置文件。初始化会创建一份空配置；不会导入旧配置。');
-      container.append(button('初始化 Provider 配置', 'initialize', () => mutate('initialize', {}), true)); return;
+      notice(container, 'No provider configuration file exists yet. Initializing creates an empty config without importing legacy models.');
+      container.append(button('Initialize Provider Config', 'initialize', () => mutate('initialize', {}), true)); return;
     }
+    quickAddPanel(container);
     const list = element('div', undefined, 'pm-provider-list');
     const records = new Map(Object.entries(state.config?.providers || {}).map(([id, provider]) => [provider.recordId, { providerId: id, provider }]));
     for (const [id, draft] of drafts) if (!records.has(id)) records.set(id, draft);
@@ -981,12 +1241,12 @@ export function mountProviderManager(
       const item = element('section', undefined, 'pm-provider-item'); item.dataset.providerRecordId = id;
       item.dataset.expanded = String(expanded);
       const row = element('div', undefined, 'pm-provider-row'), summary = element('div');
-      summary.append(element('h3', `${entry.provider.displayName || entry.providerId}${draft?.dirty ? ' · 未保存' : ''}`, 'pm-provider-name'),
-        element('p', `${entry.providerId} · ${entry.provider.api} · ${entry.provider.models.length} 个模型 · ${entry.provider.baseURL || '未设置 Base URL'}`, 'pm-provider-meta'));
+      summary.append(element('h3', `${entry.provider.displayName || entry.providerId}${draft?.dirty ? ' · unsaved' : ''}`, 'pm-provider-name'),
+        element('p', `${entry.providerId} · ${entry.provider.api} · ${entry.provider.models.length} models · ${entry.provider.baseURL || 'No Base URL set'}`, 'pm-provider-meta'));
       const actions = element('div', undefined, 'pm-provider-actions');
       actions.append(
-        button(expanded ? '收起' : '编辑', `edit-provider-${id}`, () => switchTo(expanded ? null : id)),
-        button('删除', `delete-provider-${id}`, () => { deletePending = id; if (!expanded) switchTo(id); render(); }));
+        button(expanded ? 'Collapse' : 'Edit', `edit-provider-${id}`, () => switchTo(expanded ? null : id)),
+        button('Delete', `delete-provider-${id}`, () => { deletePending = id; if (!expanded) switchTo(id); render(); }));
       row.append(summary, actions); item.append(row);
       if (expanded) {
         const body = element('div', undefined, 'pm-provider-body'), current = draftFor(id);
@@ -996,7 +1256,7 @@ export function mountProviderManager(
       list.append(item);
     }
     const add = element('div', undefined, 'pm-add-row');
-    add.append(button('添加 Provider', 'add-provider', addProvider)); list.append(add);
+    add.append(button('Add Provider', 'add-provider', addProvider)); list.append(add);
     container.append(list); routing(container); transfer(container); previewPanel(container);
     container.querySelectorAll<HTMLDetailsElement>('details[data-section]').forEach((details) => {
       if (openDetails.has(details.dataset.section!)) details.open = true;
